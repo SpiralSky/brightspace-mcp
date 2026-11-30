@@ -70,11 +70,15 @@ ephemeral `127.0.0.1` port. Configure `CAMPUS_API_PORT` and a throwaway
 call `brightspace_status`. Verify the authenticated GET and expected MCP
 response.
 
-The Personal App coordinator owns consumer integration. Pin version `0.1.0`
-in the dependency and lockfile, vendor the exact wheel above, and record its
-source commit and SHA-256 in the vendor manifest. The coordinator needs to
-test the Campus backend contract and exercise the assembled Personal App
-release bundle against that wheel. Confirm the bundle resolves the pinned
-wheel and the installed compatibility alias can initialize, list tools and
-read status from its bundled backend with synthetic data. Consumer bundle
-verification is pending.
+The Personal App coordinator accepted the local release bundle from commit
+`f56b7938f328a6e8a30a8eec4325755649da684b`. The archive
+`brightspace-mcp-0.1.0.zip` has SHA-256
+`1ffed4f03a41b6d36fb64a6f95872b317a99ee4dc28d7b66daca151e5c2b236c`
+and contains the pinned `brightspace_mcp-0.1.0-py3-none-any.whl` with the wheel
+SHA-256 listed above. A clean extraction installed successfully with
+`uv sync --locked --no-dev --offline`. All three installed stdio entries
+(`campus-mcp`, `brightspace-mcp` and `python -m campus_assistant.mcp_server`)
+initialized, listed 11 tools and returned synthetic status and course results
+via an authenticated disposable Campus HTTP backend on loopback. Acceptance
+covers the local bundle and synthetic backend checks. Publication and live
+Campus or institutional verification remain outside this acceptance.
