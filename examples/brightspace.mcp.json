@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "brightspace": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--directory",
+        "/absolute/path/to/brightspace-mcp",
+        "--locked",
+        "brightspace-mcp"
+      ]
+    }
+  }
+}
