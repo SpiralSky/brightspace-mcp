@@ -1,8 +1,8 @@
 # Brightspace MCP bootstrap handoff
 
-The private `SpiralSky/brightspace-mcp` repository supplies the standalone
-read-only bridge. Personal App supplies the Campus backend and consumes the
-versioned wheel.
+This handoff records the original 0.1.0 bootstrap and the Personal App
+consumer bundle pinned to it. For installation from the current checkout, see
+[README.md](README.md).
 
 For current delivery status, run `steward report brightspace-mcp` in Steward.
 
@@ -61,7 +61,7 @@ token via the configuration described in [README.md](README.md).
   the MCP result was successful and its JSON text matched the fixture.
 - The managed test environment failed with EPERM on TCP socket creation and
   on the Unix socketpair send used by asyncio to wake the event loop.
-  Run the installed stdio smoke on a headless host that permits both.
+  The executed host smoke above supplied the runtime evidence.
 
 ## Release gates
 

@@ -10,3 +10,8 @@ dist/
 *.db
 *.sqlite*
 .mcp.json
+.claude/
+.daemon-token
+*.token
+profiles/
+.cache/

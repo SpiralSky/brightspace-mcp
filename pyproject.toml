@@ -1,8 +1,10 @@
 [project]
 name = "brightspace-mcp"
-version = "0.1.0"
+version = "0.1.1"
 description = "Read-only Brightspace MCP bridge for the Campus backend"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 keywords = ["mcp", "model-context-protocol", "brightspace", "d2l", "lms", "python"]
 classifiers = [
     "Programming Language :: Python :: 3",

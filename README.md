@@ -5,22 +5,35 @@ through the Campus Assistant backend.
 
 ## Install and configure
 
-Use Python 3.14+, uv, and a compatible Campus Assistant backend. The original
-backend contract is from Personal App commit
-`e7f08dca5a2c0ded444d621fb0d50569d4e7caff`. On the backend machine, complete
-`campus login`, run `campus sync`, then start it with
-`CAMPUS_AUTO_ANALYZE=0 campus serve`.
+Use Python 3.14+, uv, and a running Campus Assistant backend. The bridge
+does not handle Brightspace sign-in or sync. If you operate the backend, run
+`campus login`, `campus sync` and `CAMPUS_AUTO_ANALYZE=0 campus serve`.
 
-From a checkout of this private repository:
+Run this from a checkout of this repository:
 
 ```sh
 uv sync --locked --no-dev
-uv run --locked --no-dev brightspace-mcp
 ```
 
-Point your MCP client at the installed `.venv/bin/brightspace-mcp` using an
-absolute path, or adapt the [example configuration](examples/brightspace.mcp.json).
-The `campus-mcp` alias also supports stdio. For loopback Streamable HTTP, pass
+Set these values in a shell that launches the MCP client, or in that client's
+server environment. Replace the data directory with the backend's actual path.
+
+```sh
+export CAMPUS_API_HOST=127.0.0.1
+export CAMPUS_API_PORT=8765
+export CAMPUS_DATA_DIR=/absolute/path/to/campus-data
+```
+
+From the checkout, register the stdio entry with your client:
+
+```sh
+claude mcp add --transport stdio brightspace -- "$PWD/.venv/bin/brightspace-mcp"
+codex mcp add brightspace -- "$PWD/.venv/bin/brightspace-mcp"
+```
+
+For another MCP client, use the absolute executable path with stdio or adapt
+the [JSON example](examples/brightspace.mcp.json). The `campus-mcp` alias also
+supports stdio. For loopback Streamable HTTP, pass
 `--transport streamable-http` and connect to `http://127.0.0.1:8766/mcp`.
 The optional `--install-service` command installs and starts the
 `campus-brightspace-mcp.service` systemd user unit from a stable working directory.
@@ -39,14 +52,14 @@ Use returned IDs in subsequent calls. These examples use synthetic values.
 | --- | --- |
 | `brightspace_status` | `{}` |
 | `brightspace_list_courses` | `{"limit": 10}` |
-| `brightspace_list_classlist` | `{"source": "brightspace:splms", "course_id": "42"}` |
+| `brightspace_list_classlist` | `{"source": "brightspace:example", "course_id": "42"}` |
 | `brightspace_search` | `{"query": "lab%report"}` |
 | `brightspace_browse` | `{"course_id": "42", "kind": "content", "text": "week 1"}` |
 | `brightspace_upcoming_deadlines` | `{"days": 14, "course_id": "42"}` |
-| `brightspace_get_item` | `{"item_id": "brightspace:splms:assignment:123"}` |
-| `brightspace_read_file` | `{"item_id": "brightspace:splms:attachment:456", "limit": 5000}` |
-| `brightspace_list_submission_files` | `{"item_id": "brightspace:splms:assignment:123"}` |
-| `brightspace_download_file` | `{"item_id": "brightspace:splms:attachment:456"}` |
+| `brightspace_get_item` | `{"item_id": "brightspace:example:assignment:123"}` |
+| `brightspace_read_file` | `{"item_id": "brightspace:example:attachment:456", "limit": 5000}` |
+| `brightspace_list_submission_files` | `{"item_id": "brightspace:example:assignment:123"}` |
+| `brightspace_download_file` | `{"item_id": "brightspace:example:attachment:456"}` |
 | `brightspace_recent_changes` | `{"since": "2026-01-01T00:00:00Z"}` |
 
 Follow `next_offset` when present. Use `response_format: "detailed"` on discovery
@@ -55,8 +68,9 @@ uses a literal substring. Dates are UTC.
 
 ## Troubleshooting and limits
 
-- For connection errors, check `campus service status` and the API address. For
-  HTTP 401 or 403, check that the client process can read the backend token file.
+- For “Campus backend unavailable,” check `campus service status` and the API
+  address. For HTTP 401 or 403, check `CAMPUS_DATA_DIR` and confirm that the
+  client process can read the backend’s `.daemon-token` file.
 - Start with `brightspace_status`. For `login_required`, log in through Campus
   Assistant. For stale data or sync errors, check the backend and sync again.
   Empty results alone cannot establish whether work is due.
