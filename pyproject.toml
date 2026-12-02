@@ -3,8 +3,18 @@ name = "brightspace-mcp"
 version = "0.1.0"
 description = "Read-only Brightspace MCP bridge for the Campus backend"
 readme = "README.md"
+keywords = ["mcp", "model-context-protocol", "brightspace", "d2l", "lms", "python"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Education",
+]
 requires-python = ">=3.14"
 dependencies = ["httpx>=0.28.1", "mcp>=1.26,<2", "pydantic>=2.13.5"]
+
+[project.urls]
+Homepage = "https://github.com/SpiralSky/brightspace-mcp#readme"
+Repository = "https://github.com/SpiralSky/brightspace-mcp"
 
 [project.scripts]
 brightspace-mcp = "brightspace_mcp.mcp_server:main"

@@ -4,6 +4,8 @@ The private `SpiralSky/brightspace-mcp` repository supplies the standalone
 read-only bridge. Personal App supplies the Campus backend and consumes the
 versioned wheel.
 
+For current delivery status, run `steward report brightspace-mcp` in Steward.
+
 | Release input | Value |
 | --- | --- |
 | Bridge version | `0.1.0` |

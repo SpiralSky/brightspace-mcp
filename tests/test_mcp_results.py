@@ -85,3 +85,28 @@ def test_invalid_backend_json_is_explicit():
             decode_result(await create_mcp(backend).call_tool("brightspace_status", {}))
         assert caught.value.detail.code == "invalid_response"
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("content", [None, 42, [{"type": "text", "text": 42}]])
+def test_decoder_handles_malformed_content(content):
+    with pytest.raises(MCPFailure) as caught:
+        decode_result({"content": content})
+    assert caught.value.detail.code == "invalid_response"
+    assert decode_result({"content": content, "structuredContent": {"items": []}}) == {"items": []}
+    with pytest.raises(MCPFailure) as caught:
+        decode_result({"content": content, "isError": True})
+    assert caught.value.detail.code == "tool_error"
+
+
+def test_recent_changes_rejects_utc_overflow():
+    async def scenario():
+        def respond(request):
+            pytest.fail(f"Invalid timestamps must be rejected before requesting {request.url.path}")
+
+        server = create_mcp(Backend("http://test", httpx.MockTransport(respond)))
+        result = await server.call_tool("brightspace_recent_changes", {"since": "0001-01-01T00:00:00+01:00"})
+        with pytest.raises(MCPFailure, match="supported UTC date range") as caught:
+            decode_result(result)
+        assert caught.value.detail.code == "invalid_arguments"
+
+    asyncio.run(scenario())
