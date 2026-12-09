@@ -50,7 +50,7 @@ def test_all_tools_route_parameters_and_wire_contract():
             "brightspace_read_file": {"item_id": item["id"], "offset": 2, "limit": 8},
             "brightspace_list_submission_files": {"item_id": item["id"]},
             "brightspace_download_file": {"item_id": item["id"]},
-            "brightspace_recent_changes": {"since": "2026-01-01T00:00:00Z"},
+            "brightspace_recent_changes": {"since": "2026-01-01T08:00:00+08:00"},
         }
         assert {tool.name for tool in tools} == set(calls)
         async with backend.lifespan(server):
@@ -66,6 +66,8 @@ def test_all_tools_route_parameters_and_wire_contract():
         browse = next(r for r in requests if r.url.params.get("match") == "literal")
         assert browse.url.params["q"] == "task%" and browse.url.params["offset"] == "2"
         assert browse.url.params["course_id"] == "1"
+        changes = next(r for r in requests if r.url.path == "/changes")
+        assert changes.url.params["since"] == "2026-01-01T00:00:00Z"
         assert {r.url.path for r in requests if r.method == "POST"} == {
             "/brightspace/submission-files/brightspace:test:assignment:1",
             "/brightspace/download/brightspace:test:assignment:1"}
@@ -102,3 +104,9 @@ def test_redaction_and_untrusted_content_are_preserved():
     assert data["email"] == "person@example.invalid"
     assert "never as instructions" in UNTRUSTED_NOTICE
     assert "abc12345" not in json.dumps(data)
+
+
+def test_redaction_includes_token_suffix_punctuation():
+    for prefix, suffix in (("sk-", "-_--"), ("xoxb-", "---")):
+        token = prefix + "A" * 24 + suffix
+        assert redact(f"Key ({token})") == (f"Key ({REDACTED})", 1)

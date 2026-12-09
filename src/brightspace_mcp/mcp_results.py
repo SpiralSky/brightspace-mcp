@@ -94,9 +94,15 @@ def decode_result(result) -> dict:
     if not isinstance(result, dict):
         raise MCPFailure(ErrorDetail(code="invalid_response", message="Unsupported MCP result."))
     structured = result.get("structuredContent")
+    if not result.get("isError") and isinstance(structured, dict):
+        return structured
     blocks = result.get("content", [])
-    texts = [b.get("text", "") if isinstance(b, dict) else getattr(b, "text", "")
-             for b in blocks]
+    texts = []
+    if isinstance(blocks, list):
+        for block in blocks:
+            text = block.get("text") if isinstance(block, dict) else getattr(block, "text", None)
+            if isinstance(text, str):
+                texts.append(text)
     if result.get("isError"):
         if isinstance(structured, dict) and isinstance(structured.get("error"), dict):
             try:
@@ -106,10 +112,8 @@ def decode_result(result) -> dict:
         else:
             detail = ErrorDetail(code="tool_error", message="\n".join(texts) or "MCP tool failed.")
         raise MCPFailure(detail)
-    if isinstance(structured, dict):
-        return structured
     try:
-        if len(texts) != 1:
+        if len(texts) != 1 or len(blocks) != 1:
             raise ValueError("Expected one JSON text block")
         payload = json.loads(texts[0])
         if not isinstance(payload, dict):

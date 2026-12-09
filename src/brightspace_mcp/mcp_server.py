@@ -1,7 +1,7 @@
 """Read-only D2L Brightspace MCP server."""
 
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import quote
@@ -287,8 +287,11 @@ def create_mcp(backend=None, port: int = 8766) -> FastMCP:
         parsed = datetime.fromisoformat(since.replace("Z", "+00:00"))
         if parsed.tzinfo is None:
             raise ValueError("since must include a timezone")
-        from datetime import UTC
-        since = parsed.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        try:
+            utc_since = parsed.astimezone(UTC)
+        except OverflowError as exc:
+            raise ValueError("since is outside the supported UTC date range") from exc
+        since = utc_since.isoformat(timespec="seconds").removesuffix("+00:00") + "Z"
         rows = await backend.get("/changes", source="brightspace", since=since, limit=limit + 1, offset=offset,
                                  response_format=response_format)
         return await list_result(backend, rows, limit, offset, clean=False, response_format=response_format)
