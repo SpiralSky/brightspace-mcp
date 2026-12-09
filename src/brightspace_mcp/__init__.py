@@ -1,13 +1,13 @@
-"""Brightspace MCP bridge for an existing Campus backend."""
+"""Read-only D2L Brightspace MCP server."""
 
 import os
 from pathlib import Path
 
 
-def _load_env_file() -> None:
+def load_campus_env() -> None:
     """KEY=VALUE lines from ~/.config/campus-assistant/env; real environment variables win.
 
-    Runs at import time because config defaults are read from the environment.
+    Loaded only when the HTTP bridge is requested.
     """
     base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     path = Path(os.environ.get("CAMPUS_ENV_FILE") or base / "campus-assistant" / "env")
@@ -21,6 +21,3 @@ def _load_env_file() -> None:
             continue
         key, value = line.split("=", 1)
         os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
-
-
-_load_env_file()

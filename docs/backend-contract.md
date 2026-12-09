@@ -1,8 +1,7 @@
 # Campus backend dependency
 
-The bridge requires a separately installed Campus Assistant backend. This is an
-initial extraction of its scoped-query API, not a new standalone LMS crawler.
-Keep backend and bridge versions compatible when deploying.
+The optional bridge requires a separately installed Campus Assistant backend
+that implements these routes. Select it with `--mode bridge` or `--backend-url`.
 
 | HTTP endpoint | Purpose |
 | --- | --- |
@@ -23,7 +22,3 @@ redaction and untrusted-content labels apply before returning tool output.
 HTTP and stdio transports are the same tool implementation. Synthetic contract
 tests verify route/parameter forwarding, result schemas, typed errors and auth;
 they do not establish institutional permissions or a current live login.
-
-Personal App's source bundle includes its own backend alongside a pinned wheel
-from this project. Installing this repository alone cannot provide `campus login`,
-`campus sync`, `campus serve`, database migration or browser dependencies.

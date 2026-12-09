@@ -10,3 +10,5 @@ dist/
 *.db
 *.sqlite*
 .mcp.json
+.claude/
+sessions.json

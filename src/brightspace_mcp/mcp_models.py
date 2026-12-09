@@ -52,6 +52,7 @@ class ItemRecord(Compact):
 class Freshness(Compact):
     """Compact Brightspace cache freshness; full diagnostics: brightspace_status."""
     auth_state: str | None = None
+    guidance: str | None = None
     last_sync_started_at: str | None = None
     last_sync_finished_at: str | None = None
     error_count: int = 0
@@ -64,6 +65,7 @@ class Freshness(Compact):
 
 class ListResult(Compact):
     items: list[ItemRecord]
+    content_notice: str | None = None
     next_offset: int | None = None
     freshness: Freshness
     redacted_secrets: int | None = None
@@ -157,6 +159,8 @@ def concise_record(row: dict) -> dict:
         out["submitted"] = data["submitted"]
     if row.get("fields"):
         out["fields"] = row["fields"]
+    if row.get("file"):
+        out["file"] = {k: v for k, v in row["file"].items() if k in ("filename", "content_type", "size") and v is not None}
     if row.get("file_filename") is not None:
         out["file"] = {k: v for k, v in (("filename", row["file_filename"]),
                                          ("content_type", row.get("file_content_type")),

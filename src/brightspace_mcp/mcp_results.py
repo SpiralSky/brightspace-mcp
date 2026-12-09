@@ -11,7 +11,8 @@ from pydantic import BaseModel
 
 class ErrorDetail(BaseModel):
     code: Literal["invalid_arguments", "not_found", "backend_unavailable", "timeout",
-                  "backend_http_error", "invalid_response", "auth_required", "tool_error"]
+                  "backend_http_error", "invalid_response", "auth_required", "tool_error",
+                  "login_required", "denied", "unavailable", "http_error", "too_large"]
     message: str
     retryable: bool = False
     status_code: int | None = None

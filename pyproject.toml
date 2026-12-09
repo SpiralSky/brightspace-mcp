@@ -1,17 +1,40 @@
 [project]
 name = "brightspace-mcp"
-version = "0.1.0"
-description = "Read-only Brightspace MCP bridge for the Campus backend"
+version = "0.2.0"
+description = "Read-only D2L Brightspace MCP server with a local SQLite cache"
 readme = "README.md"
-requires-python = ">=3.14"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "Brightspace MCP contributors"}]
+maintainers = [{name = "SpiralSky"}]
+keywords = ["brightspace", "d2l", "lms", "mcp", "sqlite"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Education",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Education",
+]
 dependencies = ["httpx>=0.28.1", "mcp>=1.26,<2", "pydantic>=2.13.5"]
 
+[project.urls]
+Homepage = "https://github.com/SpiralSky/brightspace-mcp"
+Repository = "https://github.com/SpiralSky/brightspace-mcp"
+Issues = "https://github.com/SpiralSky/brightspace-mcp/issues"
+
+[project.optional-dependencies]
+browser = ["playwright>=1.49"]
+
 [project.scripts]
-brightspace-mcp = "brightspace_mcp.mcp_server:main"
+brightspace-mcp = "brightspace_mcp.cli:main"
 campus-mcp = "brightspace_mcp.mcp_server:main"
 
 [build-system]
-requires = ["uv_build>=0.12.4,<0.13.0"]
+requires = ["uv_build>=0.12.4,<0.14.0"]
 build-backend = "uv_build"
 
 [dependency-groups]
@@ -21,7 +44,7 @@ dev = ["pytest>=9.1.1", "ruff>=0.17.4"]
 testpaths = ["tests"]
 
 [tool.ruff]
-target-version = "py314"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
