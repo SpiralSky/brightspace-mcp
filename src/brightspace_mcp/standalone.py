@@ -14,16 +14,30 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from .client import MAX_FILE, Client, failure
-from .mcp_models import ClasslistResult, compact_freshness
+from .mcp_models import (
+    MAX_ERROR_CHARS,
+    MAX_ERRORS,
+    STALE_AFTER,
+    ClasslistResult,
+    compact_freshness,
+)
 from .mcp_results import MCPFailure
 from .mcp_safety import UNTRUSTED_NOTICE
-from .sessions import LOGIN, Settings, parse_cookies, private_dir
+from .sessions import LOGIN, SLUG, Settings, parse_cookies, private_dir
 from .store import Store, encode, timestamp
-from .sync import Course, children, date, numeric, synchronize
+from .sync import ENDPOINTS, Course, children, date, numeric, synchronize
 
-REFRESH_AFTER = timedelta(hours=6)
+REFRESH_AFTER = STALE_AFTER
 RETRY_AFTER = timedelta(minutes=5)
 MAX_TEXT = 2 * 1024 * 1024
+MAX_COVERAGE_ISSUES = 8
+DEADLINE_KINDS = {"assignment", "quiz", "content", "event"}
+INVENTORY_KINDS = (set(ENDPOINTS) - {"classlist"}) | {"event"}
+ITEM_ID = re.compile(
+    rf"brightspace:({SLUG}):([0-9]{{1,32}}):"
+    r"(course|assignment|quiz|announcement|content|event|grade|attachment|submission_file):"
+    r"((?:topic-|module-|assignment-)?[0-9]{1,32}(?:-[0-9]{1,32}){0,2})"
+)
 TEXT_EXTENSIONS = {".txt", ".md", ".csv", ".tsv", ".json", ".xml", ".html", ".htm", ".log", ".rst"}
 
 
@@ -32,13 +46,13 @@ def digest(value) -> str:
 
 
 class Standalone:
-    def __init__(self, settings: Settings | None = None, transport=None):
+    def __init__(self, settings: Settings | None = None, transport=None, *, use_env_cookies=True):
         self.settings = settings or Settings()
         self.transport = transport
         self.store = Store(self.settings.data)
         self.lock = asyncio.Lock()
         self.accounts = {}
-        self.env_cookies = os.environ.get("BRIGHTSPACE_COOKIES")
+        self.env_cookies = os.environ.get("BRIGHTSPACE_COOKIES") if use_env_cookies else None
         self.env_slug = os.environ.get("BRIGHTSPACE_COOKIE_SOURCE", "default")
 
     @asynccontextmanager
@@ -101,12 +115,13 @@ class Standalone:
                 try:
                     async with asyncio.timeout(None if force else 25):
                         await synchronize(self.store, scope, f"brightspace:{slug}",
-                                          self.settings.hosts[slug], client, self.account(slug))
+                                          self.settings.hosts[slug], client, self.account(slug), started=started)
                 except TimeoutError:
                     message = "On-demand sync timed out. Run brightspace-mcp sync for a full refresh."
-                    courses_seen = self.store.observations(scope).get("courses", {}).get("seen")
+                    entry = self.store.observations(scope).get("sync", {})
+                    auth = json.loads(entry.get("payload") or "{}").get("auth", "unknown")
                     self.store.snapshot(scope, "sync", started, error=message,
-                                        payload={"auth": "ok" if courses_seen else "unknown", "errors": [message]})
+                                        payload={"auth": auth, "errors": [message]})
 
     def _pending_scope(self, slug):
         return digest([slug, self.settings.hosts[slug], self.env_cookies, "pending"])
@@ -131,15 +146,18 @@ class Standalone:
             seen = sync.get("seen")
             last_courses = sections.get("courses", {}).get("seen")
             state = details.get("auth") or ("unknown" if self.cookies(slug) else "login_required")
+            sync_errors = details.get("errors", [])
+            if sync.get("error") == "refresh_interrupted":
+                sync_errors = ["Refresh has not finished. Run brightspace-mcp sync."]
             sources[name] = {
                 "url": url, "auth_state": state, "last_sync_started_at": sync.get("attempted"),
                 "last_sync_finished_at": seen, "counts": self.store.counts(scope) if scope else {},
-                "errors": details.get("errors", []),
+                "errors": sync_errors,
                 "observations": {key: {k: v for k, v in entry.items() if k not in ("bucket", "payload")}
                                  for key, entry in sections.items() if key != "sync"},
             }
             observations.append({"source": name, "last_seen": last_courses})
-            errors.extend(f"{name}: {error}" for error in details.get("errors", []))
+            errors.extend(f"{name}: {error}" for error in sync_errors)
             if sync:
                 starts.append(sync["attempted"])
             if seen:
@@ -153,15 +171,143 @@ class Standalone:
         if any(source["last_sync_finished_at"] is None for source in sources.values()):
             freshness["warnings"] = list(dict.fromkeys([*freshness["warnings"], "never_synced"]))
         status.update(freshness)
-        if auth != "ok" or not finishes:
+        if auth != "ok" or not finishes or freshness["warnings"]:
             status["guidance"] = LOGIN if auth == "login_required" else "Run brightspace-mcp sync."
         return status
 
-    async def freshness(self):
-        status = self.status()
-        keys = ("auth_state", "last_sync_started_at", "last_sync_finished_at", "error_count",
-                "errors", "observed_at", "warnings")
-        return {key: status[key] for key in (*keys, "guidance") if key in status}
+    def collection_buckets(self, scope, sections, course_id, kinds, active_only):
+        yield "courses"
+        if kinds == {"course"}:
+            return
+        courses = self.store.course_ids(scope) if scope else set()
+        active = json.loads(sections.get("courses", {}).get("payload") or "{}").get("active_course_ids")
+        selected = courses if course_id is None else courses & {course_id}
+        active = courses if active is None else set(active)
+        if active_only:
+            selected &= active
+        if "event" in kinds and selected:
+            yield "calendar"
+        for cid in sorted(selected):
+            for kind in sorted(kinds - {"course", "event", "submission_file"}):
+                bucket = f"{cid}/{kind}"
+                if cid in active or sections.get(bucket, {}).get("seen"):
+                    yield bucket
+            if "submission_file" in kinds:
+                yield f"{cid}/submission_files_on_demand"
+
+    async def freshness(self, *, source="brightspace", course_id=None, kind=None, days=None, overdue_days=0,
+                        empty=False, item_id=None, submissions=False, active_only=False):
+        if item_id is not None:
+            slug, course_id, kind, identifier = self.item_parts(item_id)
+            source = f"brightspace:{slug}"
+        kinds = {kind} if kind else DEADLINE_KINDS if days is not None else INVENTORY_KINDS
+        if "attachment" in kinds:
+            kinds = {"assignment"}
+        now = datetime.now(UTC)
+        window = (now - timedelta(days=overdue_days), now + timedelta(days=days)) if days is not None else None
+        issues, failures, warnings, auth_states = [], [], {}, set()
+        checked = affected = error_count = 0
+        oldest = None
+        starts, finishes, observed, errors = [], [], {}, []
+        slugs = self.slugs(source)
+        for slug in slugs:
+            name = f"brightspace:{slug}"
+            scope = self.scope(slug)
+            sections = self.store.observations(scope or self._pending_scope(slug))
+            sync = sections.get("sync", {})
+            courses = sections.get("courses", {})
+            auth = json.loads(sync.get("payload") or "{}").get("auth")
+            auth = auth or ("ok" if courses.get("attempted") == sync.get("attempted") and courses
+                            else "unknown" if self.cookies(slug) else "login_required")
+            auth_states.add(auth)
+            sync_started = sync.get("attempted")
+            course_attempt = courses.get("attempted")
+            started = max(filter(None, (sync_started, course_attempt)), default=None)
+            inventory_ahead = started != sync_started
+            if started:
+                starts.append(started)
+            if finished := sync.get("seen"):
+                finishes.append(finished)
+            observed[name] = courses.get("seen")
+            if not courses.get("seen"):
+                warnings["never_synced"] = None
+            buckets = self.collection_buckets(scope, sections, course_id, kinds, active_only or window is not None)
+            if item_id is not None and (submissions or kind == "submission_file"):
+                assignment = identifier.split("-")[0] if kind == "submission_file" else identifier
+                bucket = f"{course_id}/submissions-{name}:{course_id}:assignment:{assignment}"
+                buckets = ("courses", f"{course_id}/assignment", bucket)
+            for bucket in buckets:
+                checked += 1
+                entry = sections.get(bucket, {})
+                attempted, seen, error = (entry.get(key) for key in ("attempted", "seen", "error"))
+                if seen and (oldest is None or seen < oldest):
+                    oldest = seen
+                if error:
+                    state = "inactive_course" if error == "inactive_course" else "failed"
+                elif bucket.endswith("/submission_files_on_demand"):
+                    state = "on_demand"
+                elif started and (not attempted or attempted < started) and (sync.get("error") or inventory_ahead or not seen):
+                    state = "interrupted"
+                elif not seen:
+                    state = "never_synced"
+                elif now - datetime.fromisoformat(seen) > REFRESH_AFTER:
+                    state = "stale"
+                elif bucket == "calendar" and window and not self.calendar_covers(attempted, seen, window):
+                    state = "window_uncovered"
+                else:
+                    continue
+                affected += 1
+                if not seen and state not in ("on_demand", "inactive_course"):
+                    warnings["never_synced"] = None
+                if state == "interrupted" and bucket == "courses" and sync.get("error") != "refresh_interrupted":
+                    error = sync.get("error")
+                if error and state != "inactive_course":
+                    error_count += 1
+                    if len(errors) < MAX_ERRORS:
+                        errors.append(f"{name} {bucket}: {error}"[:MAX_ERROR_CHARS])
+                warnings[{"failed": "sync_errors", "interrupted": "refresh_incomplete"}.get(state, state)] = None
+                sample = failures if state == "failed" else issues
+                if len(sample) < MAX_COVERAGE_ISSUES:
+                    sample.append({"source": name, "collection": bucket, "state": state,
+                                   "attempted_at": attempted, "observed_at": seen,
+                                   "error": error[:MAX_ERROR_CHARS] if error else None})
+        auth = ("login_required" if not auth_states or "login_required" in auth_states
+                else "ok" if auth_states == {"ok"} else "unknown")
+        if auth != "ok":
+            warnings = {"login_required" if auth == "login_required" else "auth_unknown": None, **warnings}
+        if not slugs:
+            warnings.update(never_synced=None, unconfigured=None)
+        incomplete = bool(warnings)
+        coverage = {"state": "incomplete" if incomplete else "complete", "checked": checked,
+                    "affected": affected, "oldest_observed_at": oldest, "issues": (failures + issues)[:MAX_COVERAGE_ISSUES]}
+        if empty:
+            coverage["empty_result"] = "incomplete" if incomplete else "no_matches"
+        result = {"auth_state": auth, "last_sync_started_at": max(starts, default=None),
+                  "last_sync_finished_at": min(finishes, default=None), "error_count": error_count,
+                  "errors": errors, "observed_at": observed,
+                  "warnings": list(warnings), "coverage": coverage}
+        if auth == "login_required":
+            result["guidance"] = "Run brightspace-mcp setup for a new source, or log in again, sync the affected source and restart the MCP server."
+        elif incomplete:
+            if set(warnings) == {"on_demand"}:
+                result["guidance"] = "Use brightspace_list_submission_files with an assignment ID to retrieve uploaded files."
+            else:
+                result["guidance"] = "Run brightspace-mcp sync for the affected source and check brightspace_status for collection errors."
+        return result
+
+    @staticmethod
+    def calendar_covers(attempted, seen, window):
+        # Sync computes its calendar window between the beginning and end of the observation.
+        first_day, last_day = (datetime.fromisoformat(value).replace(hour=0, minute=0, second=0, microsecond=0)
+                               for value in (attempted, seen))
+        return last_day - timedelta(days=366) <= window[0] and window[1] <= first_day + timedelta(days=367)
+
+    @staticmethod
+    def item_parts(item_id):
+        match = ITEM_ID.fullmatch(item_id)
+        if not match:
+            raise failure("invalid_arguments", "Use a Brightspace item ID returned by another tool.")
+        return match.groups()
 
     async def get(self, path, **params):
         if path == "/brightspace/status":
@@ -181,7 +327,7 @@ class Standalone:
         return self.store.select(scopes, **params)
 
     async def item(self, item_id):
-        _, slug, *_ = item_id.split(":")
+        slug, _, _, _ = self.item_parts(item_id)
         source = f"brightspace:{slug}"
         await self.sync(source, force=False)
         scope = self.scope(slug)
@@ -209,13 +355,19 @@ class Standalone:
         rows = json.loads(entry.get("payload") or "[]")
         if role:
             rows = [row for row in rows if row.get("role", "").casefold() == role.casefold()]
+        page = rows[offset:offset + limit]
+        freshness = await self.freshness(source=source, course_id=course_id, kind="classlist", empty=not page)
+        if freshness["auth_state"] == "login_required":
+            state = "login_required"
+        elif state == "ok" and "refresh_incomplete" in freshness["warnings"]:
+            state = "refresh_failed"
         return ClasslistResult(source=source, course_id=course_id,
                                course_url=f"{self.settings.hosts[slug]}/d2l/lms/classlist/classlist.d2l?ou={course_id}",
                                state=state, checked_at=entry.get("attempted"), observed_at=seen,
                                stale=state != "ok" or datetime.now(UTC) - datetime.fromisoformat(seen) > REFRESH_AFTER,
-                               items=rows[offset:offset + limit],
+                               items=page,
                                next_offset=offset + limit if offset + limit < len(rows) else None,
-                               content_notice=UNTRUSTED_NOTICE, freshness=await self.freshness())
+                               content_notice=UNTRUSTED_NOTICE, freshness=freshness)
 
     async def request(self, method, path, **_params):
         # The shared tool interface names these legacy bridge operations POST.

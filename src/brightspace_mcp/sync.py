@@ -165,11 +165,15 @@ def error_message(exc):
     return exc.detail.message if isinstance(exc, MCPFailure) else "Brightspace returned an invalid resource."
 
 
-async def synchronize(store, scope, source, url, client: Client, expected_user: str):
-    start = timestamp()
+async def synchronize(store, scope, source, url, client: Client, expected_user: str, *, started=None):
+    start = started or timestamp()
+    store.snapshot(scope, "sync", start, error="refresh_interrupted", payload={"auth": "unknown", "errors": []})
+    auth = "unknown"
     try:
         if await client.whoami() != expected_user:
             raise failure("login_required", LOGIN)
+        auth = "ok"
+        store.snapshot(scope, "sync", start, error="refresh_interrupted", payload={"auth": auth, "errors": []})
         enrollments = await client.collection("lp", "enrollments/myenrollments/", params={"orgUnitTypeId": 3})
         courses = {}
         active = {}
@@ -187,13 +191,13 @@ async def synchronize(store, scope, source, url, client: Client, expected_user: 
     except (MCPFailure, ValueError, KeyError, TypeError, AttributeError) as exc:
         message = error_message(exc)
         store.snapshot(scope, "sync", start, error=message, payload={
-            "auth": "login_required" if message.startswith(("Run brightspace-mcp login", "The Brightspace session")) else "unknown",
+            "auth": "login_required" if isinstance(exc, MCPFailure) and exc.detail.code == "login_required" else auth,
             "errors": [message],
         })
         return
     store.snapshot(scope, "courses", start, [
         course.item("course", cid, course.name, f"/d2l/home/{cid}") for cid, course in courses.items()
-    ])
+    ], payload={"active_course_ids": sorted(active)})
     errors = []
     auth = "ok"
     previous = store.observations(scope)
@@ -239,7 +243,8 @@ async def synchronize(store, scope, source, url, client: Client, expected_user: 
     except (MCPFailure, ValueError, TypeError, AttributeError) as exc:
         message = error_message(exc)
         errors.append(f"calendar: {message}")
-        store.snapshot(scope, "calendar", start, error=message)
+        store.snapshot(scope, "calendar", start,
+                       error=exc.detail.code if isinstance(exc, MCPFailure) else "invalid_response")
         if isinstance(exc, MCPFailure) and exc.detail.code == "login_required":
             auth = "login_required"
     store.snapshot(scope, "sync", start, payload={"auth": auth, "errors": errors})

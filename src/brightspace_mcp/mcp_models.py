@@ -49,6 +49,24 @@ class ItemRecord(Compact):
     file: dict[str, Any] | None = None
 
 
+class CollectionIssue(Compact):
+    source: str
+    collection: str
+    state: str
+    attempted_at: str | None = None
+    observed_at: str | None = None
+    error: str | None = None
+
+
+class CollectionCoverage(Compact):
+    state: Literal["complete", "incomplete"]
+    checked: int
+    affected: int
+    oldest_observed_at: str | None = None
+    issues: list[CollectionIssue]
+    empty_result: Literal["no_matches", "incomplete"] | None = None
+
+
 class Freshness(Compact):
     """Compact Brightspace cache freshness; full diagnostics: brightspace_status."""
     auth_state: str | None = None
@@ -59,6 +77,7 @@ class Freshness(Compact):
     errors: list[str] = []
     observed_at: dict[str, str | None] = {}
     warnings: list[str] = []
+    coverage: CollectionCoverage | None = None
 
 
 

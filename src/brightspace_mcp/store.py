@@ -118,6 +118,11 @@ class Store:
             row = db.execute(self.ITEM_SELECT + " WHERE scope=? AND id=?", (scope, item_id)).fetchone()
             return self._item(row) if row else None
 
+    def course_ids(self, scope):
+        with self.connect() as db:
+            return {row["course"] for row in db.execute(
+                "SELECT course FROM items WHERE scope=? AND bucket='courses' AND deleted_at IS NULL", (scope,))}
+
     def counts(self, scope):
         with self.connect() as db:
             return dict(db.execute("""
@@ -147,7 +152,12 @@ class Store:
             end = now + timedelta(days=days)
             where.extend(["due BETWEEN ? AND ?", "kind IN ('assignment','quiz','content','event')",
                           "NOT EXISTS (SELECT 1 FROM observations WHERE observations.scope=items.scope "
-                          "AND observations.bucket=items.bucket AND observations.error='inactive_course')"])
+                          "AND observations.bucket=items.bucket AND observations.error='inactive_course')",
+                          "NOT EXISTS (SELECT 1 FROM observations WHERE observations.scope=items.scope "
+                          "AND observations.bucket='courses' AND "
+                          "json_type(observations.payload, '$.active_course_ids')='array' AND NOT EXISTS "
+                          "(SELECT 1 FROM json_each(observations.payload, '$.active_course_ids') "
+                          "WHERE value=items.course))"])
             args.extend([timestamp(now - timedelta(days=overdue_days)), timestamp(end)])
             order = "due, id"
         with self.connect() as db:

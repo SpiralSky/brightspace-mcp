@@ -1,11 +1,13 @@
 {
   "mcpServers": {
     "brightspace": {
-      "command": "uvx",
+      "command": "/absolute/path/to/uvx",
       "args": [
         "--from",
         "git+https://github.com/SpiralSky/brightspace-mcp",
-        "brightspace-mcp"
+        "brightspace-mcp",
+        "--mode",
+        "standalone"
       ]
     }
   }

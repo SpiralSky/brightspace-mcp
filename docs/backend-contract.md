@@ -22,3 +22,18 @@ redaction and untrusted-content labels apply before returning tool output.
 HTTP and stdio transports are the same tool implementation. Synthetic contract
 tests verify route/parameter forwarding, result schemas, typed errors and auth;
 they do not establish institutional permissions or a current live login.
+
+Run the Campus backend and manage its session and sync before starting the
+bridge. Check the launcher before copying client configuration. Local installs
+require Python 3.11 or newer. A uvx-based configuration requires an available
+`uvx`; use its absolute executable path for desktop clients with a limited
+PATH. Keep `--mode`, `bridge` and any endpoint options in separate arguments.
+Chromium and manual session import are standalone authentication options. Use
+the Campus backend's authentication and recovery workflow for the bridge.
+
+The bridge continues requesting `GET /brightspace/status?response_format=concise`
+for result freshness. Legacy responses are projected from the daemon's auth,
+sync and observation fields. Filtered queries still use the daemon's freshness
+summary. After the backend recovers, restart the MCP client and try
+`brightspace_list_courses`. Use a returned `source` and `course_id` for the
+first deadline query.

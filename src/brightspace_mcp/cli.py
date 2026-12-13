@@ -6,15 +6,24 @@ import getpass
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
+import warnings
 from pathlib import Path
 
 from . import load_campus_env
 from .client import Client
 from .config import Config
 from .mcp_results import MCPFailure
-from .sessions import LOGIN, SLUG, Settings, browser_cookies, parse_cookies
+from .sessions import (
+    LOGIN,
+    SLUG,
+    Settings,
+    browser_cookies,
+    parse_cookies,
+    read_cookie_file,
+)
 from .standalone import Standalone
 
 
@@ -39,32 +48,48 @@ def source_options(parser, *, subcommand=False):
     parser.add_argument("--source", default=default, help="Named Brightspace source slug")
 
 
-def login(settings, slug, args):
+def login(settings, slug, args, *, interactive=False):
     url = settings.hosts.get(slug)
     if not url:
         raise ValueError(LOGIN)
-    if args.browser:
-        cookies = browser_cookies(url)
-    else:
-        if args.cookies_file:
-            try:
-                raw = args.cookies_file.read_text()
-            except (OSError, UnicodeError):
-                raise ValueError("Could not read the session cookie file.") from None
-        elif os.environ.get("BRIGHTSPACE_COOKIES"):
-            raw = os.environ["BRIGHTSPACE_COOKIES"]
-        elif not sys.stdin.isatty():
-            raw = sys.stdin.read()
+    try:
+        if args.browser:
+            cookies = browser_cookies(url)
         else:
-            raw = getpass.getpass("Paste a Cookie header or single-line session JSON: ")
-        cookies = parse_cookies(raw, url)
+            if args.cookies_file:
+                raw = read_cookie_file(args.cookies_file)
+            elif not interactive and os.environ.get("BRIGHTSPACE_COOKIES"):
+                raw = os.environ["BRIGHTSPACE_COOKIES"]
+            elif not interactive and not sys.stdin.isatty():
+                raw = sys.stdin.read()
+            else:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", getpass.GetPassWarning)
+                    raw = getpass.getpass("Paste a Cookie header or single-line session JSON: ", stream=sys.stderr)
+            cookies = parse_cookies(raw, url)
+    except (KeyboardInterrupt, EOFError):
+        raise ValueError("Sign-in cancelled.") from None
+    except getpass.GetPassWarning:
+        raise ValueError("This terminal cannot hide session input. Use a private session file.") from None
+
     async def validate():
         async with Client(url, cookies) as client:
             return await client.whoami()
 
-    user = asyncio.run(validate())
-    settings.save(slug, url, cookies, user)
-    print(f"Signed in to brightspace:{slug}. Run brightspace-mcp sync.")
+    try:
+        user = asyncio.run(validate())
+    except MCPFailure as exc:
+        if exc.detail.code == "login_required":
+            raise ValueError("Brightspace rejected the session. Complete sign-in and retry login or manual import.") from None
+        raise ValueError("Brightspace could not validate the session. Check the origin and connectivity, then retry.") from None
+    except KeyboardInterrupt:
+        raise ValueError("Sign-in cancelled.") from None
+    try:
+        settings.save(slug, url, cookies, user)
+    except (OSError, ValueError, sqlite3.Error):
+        raise ValueError("Could not save the validated Brightspace session to private storage.") from None
+    if not interactive:
+        print(f"Signed in to brightspace:{slug}. Run brightspace-mcp sync.")
 
 
 def main(argv=None, *, service_root=None):
@@ -85,6 +110,9 @@ def main(argv=None, *, service_root=None):
     auth.add_argument("--browser", action="store_true", help="Open Chromium for manual sign-in")
     for command in ("sync", "status"):
         source_options(commands.add_parser(command), subcommand=True)
+    setup = commands.add_parser("setup", help="Sign in, sync one source and print MCP client configuration")
+    source_options(setup, subcommand=True)
+    setup.add_argument("--client", choices=["claude", "cursor", "hermes"], default="claude")
     args = parser.parse_args(argv)
     if args.source and not re.fullmatch(SLUG, args.source):
         parser.error("--source must be a lowercase slug containing letters, digits or hyphens.")
@@ -103,8 +131,15 @@ def main(argv=None, *, service_root=None):
             print(f"Brightspace MCP is listening on loopback port {args.port}.")
         elif args.command:
             if args.mode == "bridge" or args.backend_url:
-                parser.error("login, sync and status are standalone commands.")
+                parser.error("login, sync, status and setup are standalone commands.")
             settings = Settings(args.url, slug)
+            if args.command == "setup":
+                from .setup import run_setup
+
+                exit_code = run_setup(settings, slug, args.client, login, Standalone)
+                if exit_code:
+                    raise SystemExit(exit_code)
+                return
             if args.command == "login":
                 login(settings, slug, args)
                 return

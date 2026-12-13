@@ -7,70 +7,85 @@ on demand.
 
 ## Quickstart
 
-You need Python 3.11 or newer, [uv](https://docs.astral.sh/uv/getting-started/installation/),
-an existing Brightspace account and your institution's Brightspace HTTPS origin.
-Run these commands on the machine where your MCP client starts local servers.
+Run setup on the machine where your MCP client starts local servers. You need
+an existing Brightspace account, your institution's HTTPS origin, and a terminal
+for sign-in. For a local installation or checkout, use Python 3.11 or newer.
+Check `python3 --version` before installing. If you use the example launch
+command below, check `uvx --version` first. Install the missing prerequisite
+before configuring the client. See [uv installation](https://docs.astral.sh/uv/getting-started/installation/).
+
+With an installed executable, run:
 
 ```sh
-uvx --from git+https://github.com/SpiralSky/brightspace-mcp brightspace-mcp login --url https://lms.example.edu
-uvx --from git+https://github.com/SpiralSky/brightspace-mcp brightspace-mcp sync
-uvx --from git+https://github.com/SpiralSky/brightspace-mcp brightspace-mcp status
+brightspace-mcp setup --url https://lms.example.edu --client claude
 ```
 
-Sign into Brightspace in your browser first. At the hidden prompt, paste the
-`Cookie` request header from a request to your Brightspace origin, or a single
-line of browser-cookie JSON. You can also pass `--cookies-file /path/to/export`
-for Playwright storage-state JSON, a browser-exported cookie array, a Netscape
-cookie jar or a text file containing a Cookie header. Keep cookie exports private.
-A successful login validates the session via Brightspace before saving it.
+With uvx, run:
 
-From a checkout, use `uv run brightspace-mcp login …` and
-`uv run brightspace-mcp sync`. To sign in interactively with Chromium from a
-checkout, run:
+```sh
+uvx --from git+https://github.com/SpiralSky/brightspace-mcp brightspace-mcp setup --url https://lms.example.edu
+```
+
+Use `--client cursor` for Cursor JSON or `--client hermes` for Hermes YAML.
+Setup asks you to choose browser, manual, or private-file authentication. It
+validates your session and syncs only the selected source (`default` unless you
+pass `--source`). Copy the configuration printed on stdout. Prompts and status
+messages go to stderr. Setup leaves client configuration files for you to edit.
+The generated launcher uses the saved session and clears any inherited
+`BRIGHTSPACE_COOKIES` override.
+
+### Authentication and recovery
+
+Browser sign-in uses the optional `browser` extra, its Chromium binary, and a
+graphical desktop. In a checkout with uv, prepare it and launch sign-in with:
 
 ```sh
 uv run --extra browser playwright install chromium
 uv run --extra browser brightspace-mcp login --browser --url https://lms.example.edu
 ```
 
-Complete sign-in and any MFA in Chromium, then return to the terminal and press
-Enter. Cookie-based access depends on the institution's Brightspace configuration.
-Some installations require registered OAuth clients for REST routes or restrict
-particular collections by role. Check `status` for per-source errors. See the [D2L authentication documentation](https://docs.valence.desire2learn.com/basic/oauth2.html). For an
-expired session, run `login` again and restart the MCP server. A partial `sync` exits with status 1 and
-keeps prior snapshots for failed collections.
+You can also run `uv run --extra browser brightspace-mcp setup --url https://lms.example.edu`
+and choose `browser`. Complete your institution's SSO and MFA in the isolated
+Chromium window, return to Brightspace, then type `yes` in the terminal.
+
+For manual sign-in, use the hidden prompt in setup or run
+`brightspace-mcp login --url https://lms.example.edu`. Paste a Cookie request
+header for the selected Brightspace origin or single-line session JSON locally.
+For file import, select `file` in setup or pass `--cookies-file /path/to/export`
+to `login`. Supported formats include Playwright storage-state JSON,
+browser-exported cookie arrays, Netscape cookie jars and Cookie header text.
+Use a private regular file (mode `0600` on POSIX). Keep session data out of
+client configuration and chat.
+
+If authentication fails, retry login with a current session. If you signed in
+but setup reports incomplete sync, use `brightspace-mcp status --source demo`
+to inspect errors and `brightspace-mcp sync --source demo` to retry, substituting
+your source slug. Setup exits with 0 on success, 1 for incomplete sync, and 2
+when authentication fails. Standalone `sync` still exits with 1 for partial
+sync and retains prior snapshots for failed collections. For an expired session,
+log in again, sync the affected source, and restart the MCP server. If the
+institution denies an API route, that collection may remain incomplete. See
+[D2L authentication documentation](https://docs.valence.desire2learn.com/basic/oauth2.html).
 
 ## Connect an MCP client
 
-For Claude Desktop, merge this entry into `claude_desktop_config.json`.
-For Cursor, use the same JSON in `~/.cursor/mcp.json` or `.cursor/mcp.json`.
+For Claude Desktop, merge setup's JSON entry into `claude_desktop_config.json`.
+For Cursor, merge it into `~/.cursor/mcp.json` or `.cursor/mcp.json`. For Hermes
+Agent, merge setup's YAML entry into `~/.hermes/config.yaml`.
 
-```json
-{
-  "mcpServers": {
-    "brightspace": {
-      "command": "uvx",
-      "args": ["--from", "git+https://github.com/SpiralSky/brightspace-mcp", "brightspace-mcp"]
-    }
-  }
-}
-```
+The [example JSON](examples/brightspace.mcp.json) uses an absolute `uvx` path
+placeholder. Replace it with the output of `command -v uvx` (or
+`(Get-Command uvx).Source` in PowerShell). Keep the executable and each argument
+separate, including when paths contain spaces. An installed Brightspace
+executable can be used directly by setting `command` to its absolute path and
+`args` to `["--mode", "standalone"]`. If you use a custom data directory, keep
+the same `BRIGHTSPACE_DATA_DIR` in the client environment that you used during
+login and sync.
 
-For Hermes Agent, add this entry to `~/.hermes/config.yaml`:
-
-```yaml
-mcp_servers:
-  brightspace:
-    command: uvx
-    args:
-      - --from
-      - git+https://github.com/SpiralSky/brightspace-mcp
-      - brightspace-mcp
-```
-
-Use the absolute path to `uvx` if your desktop client cannot find it. Restart
-the client after editing its configuration and try `brightspace_list_courses`.
-StdIO is the default. For local HTTP, run with
+Restart the client and call `brightspace_list_courses`. Use the returned
+`source` and `course_id` with `brightspace_upcoming_deadlines`, and pass
+`next_offset` as `offset` to continue a paginated query with the same filters.
+Stdio is the default. For local HTTP, run with
 `--transport streamable-http --port 8766` and connect to
 `http://127.0.0.1:8766/mcp`. Keep the HTTP endpoint private to your machine.
 
@@ -91,9 +106,12 @@ the same formats as cookie import and applies to the default host unless
 as a secret and keep it out of shared MCP configuration.
 
 Discovery tools sync on demand when the cache is missing or six hours old. Use
-`brightspace-mcp sync --source demo` for an immediate refresh. Status reports
-the last observation for each collection. A denied or unavailable collection can
-leave results incomplete, including deadline searches.
+`brightspace-mcp sync --source demo` for an immediate refresh. List results report
+freshness for the selected source, course and collection. An empty result with
+`coverage.empty_result: incomplete` may reflect missing, stale, denied or
+interrupted collection refreshes. `coverage.empty_result: no_matches` means the
+covered query returned zero matches. Check `brightspace_status` for the full
+collection observations.
 
 ## Tools
 
@@ -134,3 +152,5 @@ For an existing Campus Assistant backend, start the MCP server with
 `CAMPUS_API_HOST` selects bridge mode when no standalone hosts are configured.
 The bridge uses `CAMPUS_DATA_DIR/.daemon-token` (or the Campus default data
 directory) and the existing [backend contract](docs/backend-contract.md).
+Use the Campus backend to manage its sign-in and sync. Standalone setup is for
+the local Brightspace cache.

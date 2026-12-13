@@ -110,6 +110,12 @@ def backend(lms):
     return Standalone(Settings(), transport=httpx.MockTransport(lms))
 
 
+def test_standalone_recovery_instructions(lms):
+    instructions = create_mcp(backend(lms)).instructions
+    assert "brightspace-mcp login" in instructions and "sync the affected source" in instructions
+    assert "restart the MCP server" in instructions and "Campus backend" not in instructions
+
+
 def test_all_tools_through_fastmcp(lms):
     local = backend(lms)
     server = create_mcp(local)
@@ -283,6 +289,7 @@ def test_cli_login_sync_status_and_mode(lms, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli, "Standalone", MockStandalone)
     cookies = tmp_path / "fixture.txt"
     cookies.write_text("test_session=fixture")
+    cookies.chmod(0o600)
     cli.main(["login", "--url", URL, "--source", "demo", "--cookies-file", str(cookies)])
     assert "Signed in" in capsys.readouterr().out
     cli.main(["sync", "--source", "demo"])
@@ -329,23 +336,204 @@ def test_named_sources_aggregate_and_remain_host_bound(lms):
     assert len(scoped) == 1 and scoped[0]["url"].startswith(other)
 
 
-def test_cli_mcp_stdio():
+def test_cli_mcp_stdio(tmp_path, lms, monkeypatch):
     import sys
 
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
+    from brightspace_mcp.setup import client_config, standalone_launch
+
+    local = backend(lms)
+    asyncio.run(local.sync())
+    scope = local.scope("demo")
+    courses = local.store.select([scope], kind="course")
+    other = dict(courses[0], id=SOURCE + ":43:course:43", course_id="43", title="Another example")
+    started = local.store.observations(scope)["sync"]["attempted"]
+    local.store.snapshot(scope, "courses", started, [*courses, other], payload={"active_course_ids": ["42"]})
+    launcher = tmp_path / "launcher with spaces" / "brightspace-mcp"
+    launcher.parent.mkdir()
+    src = Path(__file__).resolve().parents[1] / "src"
+    launcher.write_text(f"""#!{sys.executable}
+import sys
+sys.path.insert(0, {str(src)!r})
+import httpx
+async def reject(*args, **kwargs):
+    raise AssertionError("Unexpected network request in stdio smoke test")
+httpx.AsyncHTTPTransport.handle_async_request = reject
+from brightspace_mcp.cli import main
+main()
+""")
+    launcher.chmod(0o700)
+    monkeypatch.setattr(sys, "argv", [str(launcher)])
+    monkeypatch.setattr("mcp.client.stdio.get_default_environment", lambda: {"HOME": str(tmp_path)})
+    launch = standalone_launch(local.settings, "demo")
+    config = json.loads(client_config("claude", launch))["mcpServers"]["brightspace"]
+
     async def scenario():
-        env = {key: os.environ[key] for key in ("BRIGHTSPACE_DATA_DIR", "XDG_CONFIG_HOME")}
-        params = StdioServerParameters(command=sys.executable, args=["-m", "brightspace_mcp.mcp_server"], env=env)
+        env = {**config["env"], "XDG_CONFIG_HOME": os.environ["XDG_CONFIG_HOME"], "PYTHONDONTWRITEBYTECODE": "1"}
+        params = StdioServerParameters(command=config["command"], args=config["args"], env=env)
         async with asyncio.timeout(15):
             async with stdio_client(params) as (incoming, outgoing):
                 async with ClientSession(incoming, outgoing) as client:
                     await client.initialize()
                     assert len((await client.list_tools()).tools) == 11
-                    result = await client.call_tool("brightspace_status")
-                    payload = decode_result(result)
-                    assert payload["mode"] == "standalone"
-                    assert payload["auth_state"] == "login_required"
+                    status = decode_result(await client.call_tool("brightspace_status"))
+                    assert status["mode"] == "standalone" and status["auth_state"] == "ok"
+
+                    async def call(name, **kwargs):
+                        return decode_result(await client.call_tool("brightspace_" + name, kwargs))
+
+                    first = await call("list_courses", limit=1)
+                    assert first["next_offset"] == 1
+                    second = await call("list_courses", limit=1, offset=first["next_offset"])
+                    courses = first["items"] + second["items"]
+                    assert {row["course_id"] for row in courses} == {"43", "42"}
+                    assert second.get("next_offset") is None
+                    course = next(row for row in courses if row["course_id"] == "42")
+                    deadlines = await call("upcoming_deadlines", source=course["source"], course_id=course["course_id"])
+                    assert {row["kind"] for row in deadlines["items"]} == {"assignment", "quiz", "event"}
+                    assert deadlines["freshness"]["coverage"]["state"] == "complete"
+
+    asyncio.run(scenario())
+
+
+def test_selected_source_fastmcp_readiness_does_not_include_unsigned_host(lms):
+    local = backend(lms)
+    local.settings.hosts["unsigned"] = "https://unsigned.example.invalid"
+    server = create_mcp(local)
+
+    async def scenario():
+        selected = decode_result(await server.call_tool("brightspace_list_courses", {"source": SOURCE}))
+        assert selected["items"][0]["course_id"] == "42"
+        assert selected["freshness"]["auth_state"] == "ok"
+        assert selected["freshness"]["warnings"] == []
+        aggregate = decode_result(await server.call_tool("brightspace_list_courses", {}))
+        assert "login_required" in aggregate["freshness"]["warnings"]
+
+    asyncio.run(scenario())
+
+
+def test_scoped_deadline_observations_and_recovery(lms, monkeypatch):
+    local = backend(lms)
+    server = create_mcp(local)
+    clock = datetime.fromisoformat(DUE) - timedelta(days=2)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock
+
+    for module in ("standalone", "store", "sync"):
+        monkeypatch.setattr(f"brightspace_mcp.{module}.datetime", Clock)
+
+    async def tool(name, **args):
+        return decode_result(await server.call_tool("brightspace_" + name, args))
+
+    async def scenario():
+        nonlocal clock
+        never = (await tool("status"))["warnings"]
+        assert never == ["auth_unknown", "never_synced"]
+        await local.sync()
+        scope = local.scope("demo")
+        clock += timedelta(hours=6, seconds=1)
+        stale = await local.freshness(source=SOURCE, kind="assignment", days=14)
+        assert stale["coverage"]["issues"][0]["state"] == "stale"
+        assert stale["coverage"]["oldest_observed_at"]
+        lms.news_status = 403
+        lms.continuation = "https://unexpected.example.invalid/d2l/api/le/1.99/calendar"
+        await local.sync()
+        narrowed = await tool("upcoming_deadlines", source=SOURCE, course_id="42", kind="assignment", days=0, overdue_days=0)
+        assert narrowed["items"] == [] and narrowed["freshness"]["coverage"]["empty_result"] == "no_matches"
+        failed = await tool("upcoming_deadlines", source=SOURCE, course_id="42", days=0, overdue_days=0)
+        assert failed["freshness"]["coverage"]["empty_result"] == "incomplete"
+        assert [issue["collection"] for issue in failed["freshness"]["coverage"]["issues"]] == ["calendar"]
+        assert failed["freshness"]["coverage"]["issues"][0]["observed_at"]
+
+        clock += timedelta(minutes=6)
+        start = timestamp()
+        local.store.snapshot(scope, "sync", start, error="refresh_interrupted", payload={"auth": "ok"})
+        courses = local.store.select([scope], kind="course")
+        local.store.snapshot(scope, "courses", start, courses, payload={"active_course_ids": ["42"]})
+        interrupted = await tool("upcoming_deadlines", source=SOURCE, course_id="42", kind="quiz")
+        assert interrupted["items"]
+        assert interrupted["freshness"]["coverage"]["issues"][0]["state"] == "interrupted"
+        assert "refresh_incomplete" in interrupted["freshness"]["warnings"]
+
+        # An inactive course can keep old records through a failed calendar refresh.
+        clock += timedelta(seconds=1)
+        local.store.snapshot(scope, "courses", timestamp(), courses, payload={"active_course_ids": []})
+        inactive = await tool("upcoming_deadlines", source=SOURCE, course_id="42")
+        assert inactive["items"] == [] and inactive["freshness"]["coverage"]["empty_result"] == "no_matches"
+
+        lms.news_status, lms.continuation = 200, "?bookmark=2"
+        clock += timedelta(minutes=6)
+        await local.sync()
+        recovered = await tool("upcoming_deadlines", source=SOURCE, course_id="42", days=365, overdue_days=365)
+        assert {row["kind"] for row in recovered["items"]} == {"assignment", "quiz", "event"}
+        assert recovered["freshness"]["coverage"]["state"] == "complete"
+
+    asyncio.run(scenario())
+
+
+def test_unconfigured_expired_and_item_scoped_readiness(lms):
+    async def scenario():
+        empty = create_mcp(Standalone(Settings()))
+        response = decode_result(await empty.call_tool("brightspace_list_courses", {}))
+        assert response["freshness"]["warnings"] == ["login_required", "never_synced", "unconfigured"]
+        assert response["freshness"]["coverage"]["empty_result"] == "incomplete"
+
+        local = backend(lms)
+        await local.sync()
+        local.settings.hosts["unsigned"] = "https://unsigned.example.invalid"
+        server = create_mcp(local)
+        item_id = SOURCE + ":42:assignment:5"
+        result = decode_result(await server.call_tool("brightspace_get_item", {"item_id": item_id}))
+        assert result["freshness"]["auth_state"] == "ok"
+        with pytest.raises(MCPFailure) as error:
+            decode_result(await server.call_tool("brightspace_get_item", {"item_id": "brightspace:demo"}))
+        assert error.value.detail.code == "invalid_arguments"
+
+        lms.user = "999"
+        await local.sync(SOURCE)
+        expired = decode_result(await server.call_tool("brightspace_list_courses", {"source": SOURCE}))
+        assert expired["items"] and "login_required" in expired["freshness"]["warnings"]
+        changes = decode_result(await server.call_tool("brightspace_recent_changes",
+                                                        {"since": "2000-01-01T00:00:00Z"}))
+        assert set(changes["freshness"]["observed_at"]) == {SOURCE, "brightspace:unsigned"}
+
+    asyncio.run(scenario())
+
+
+def test_legacy_course_scoping_and_bounded_failure_samples(lms):
+    local = backend(lms)
+
+    async def scenario():
+        await local.sync()
+        scope = local.scope("demo")
+        start = local.store.observations(scope)["sync"]["attempted"]
+        course, = local.store.select([scope], kind="course")
+        courses = [course] + [
+            dict(course, id=f"{SOURCE}:{cid}:course:{cid}", course_id=str(cid))
+            for cid in range(50, 62)
+        ]
+        # An older snapshot has course rows and observations, with no active-course metadata.
+        with local.store.connect() as db:
+            db.execute("UPDATE observations SET payload=NULL WHERE scope=? AND bucket='courses'", (scope,))
+        local.store.snapshot(scope, "courses", start, courses)
+        for cid in range(50, 62):
+            local.store.snapshot(scope, f"{cid}/quiz", start, error="denied")
+        healthy = await local.freshness(source=SOURCE, course_id="42", kind="quiz", days=14)
+        assert healthy["coverage"]["state"] == "complete"
+        aggregate = await local.freshness(source=SOURCE, kind="quiz", days=14)
+        assert aggregate["error_count"] == 12
+        assert aggregate["coverage"]["affected"] == 12
+        assert len(aggregate["coverage"]["issues"]) == 8
+        assert len(aggregate["errors"]) == 3
+
+        # A crash before the legacy sync row is updated also leaves older buckets incomplete.
+        local.store.snapshot(scope, "courses", timestamp(), courses)
+        interrupted = await local.freshness(source=SOURCE, course_id="42", kind="quiz", days=14)
+        assert "refresh_incomplete" in interrupted["warnings"]
 
     asyncio.run(scenario())

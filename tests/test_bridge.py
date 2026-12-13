@@ -10,6 +10,13 @@ from brightspace_mcp.mcp_safety import REDACTED, UNTRUSTED_NOTICE, redact
 from brightspace_mcp.mcp_server import Backend, create_mcp, mcp_unit_text
 
 
+def test_bridge_recovery_instructions():
+    instructions = create_mcp(Backend("http://test", token="")).instructions
+    assert "Campus backend" in instructions and "sync" in instructions
+    assert "restart the MCP client" in instructions and "brightspace_list_courses" in instructions
+    assert "brightspace-mcp login" not in instructions and "brightspace-mcp sync" not in instructions
+
+
 def test_all_tools_route_parameters_and_wire_contract():
     requests = []
     item = {"id": "brightspace:test:assignment:1", "source": "brightspace:test",
@@ -110,3 +117,24 @@ def test_redaction_includes_token_suffix_punctuation():
     for prefix, suffix in (("sk-", "-_--"), ("xoxb-", "---")):
         token = prefix + "A" * 24 + suffix
         assert redact(f"Key ({token})") == (f"Key ({REDACTED})", 1)
+
+
+def test_filtered_bridge_result_uses_legacy_aggregate_status_projection():
+    def serve(request):
+        if request.url.path == "/upcoming":
+            assert dict(request.url.params) == {
+                "source": "brightspace:demo", "course_id": "42", "kind": "quiz", "days": "14",
+                "overdue_days": "7", "limit": "51", "offset": "0", "response_format": "concise"}
+            return httpx.Response(200, json=[])
+        assert request.url.path == "/brightspace/status"
+        assert dict(request.url.params) == {"response_format": "concise"}
+        return httpx.Response(200, json={"auth": {"state": "login_required"}, "last_sync": {"errors": ["retry"]}})
+
+    async def scenario():
+        server = create_mcp(Backend("http://test", httpx.MockTransport(serve), token=""))
+        value = decode_result(await server.call_tool("brightspace_upcoming_deadlines", {
+            "source": "brightspace:demo", "course_id": "42", "kind": "quiz"}))
+        assert value["freshness"]["warnings"] == ["login_required", "never_synced", "sync_errors"]
+        assert "coverage" not in value["freshness"]
+
+    asyncio.run(scenario())
